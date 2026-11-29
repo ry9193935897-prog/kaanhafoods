@@ -1,12 +1,13 @@
 import { createApp } from './app.js';
+import { maskDatabaseUrl } from './config.js';
 
-const { server, config, db } = createApp();
+const { server, config, pool } = await createApp();
 
 server.listen(config.port, () => {
   console.log(
     `Kaanhafoods server listening on http://localhost:${config.port} (${config.nodeEnv})`
   );
-  console.log(`Database: ${config.dbPath}`);
+  console.log(`Database: ${maskDatabaseUrl(config.databaseUrl)}`);
   console.log(
     `Razorpay: ${
       config.razorpayKeyId && config.razorpayKeySecret
@@ -16,10 +17,11 @@ server.listen(config.port, () => {
   );
 });
 
-function shutdown() {
-  server.close(() => {
+async function shutdown() {
+  console.log('Shutting down gracefully...');
+  server.close(async () => {
     try {
-      db.close();
+      await pool.end();
     } catch {
       // ignore
     }

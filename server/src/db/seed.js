@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs';
-import { getConfig } from '../config.js';
-import { initDatabase } from './index.js';
+import { getConfig, maskDatabaseUrl } from '../config.js';
+import { createPgPool, initDatabase, withTransaction } from './index.js';
 
 export const SEED_MENU_ITEMS = [
   // Burgers
@@ -298,56 +298,79 @@ export const SEED_MENU_ITEMS = [
   },
 ];
 
-export function seedDatabase(db, options = {}) {
+export async function seedDatabase(pool, options = {}) {
   const config = getConfig();
   const adminUsername = options.adminUsername || config.adminUsername;
   const adminPassword = options.adminPassword || config.adminPassword;
 
-  const existingAdmin = db
-    .prepare('SELECT id FROM admins WHERE username = ?')
-    .get(adminUsername);
-
-  if (!existingAdmin) {
-    const hash = bcrypt.hashSync(adminPassword, 10);
-    db.prepare('INSERT INTO admins (username, password_hash) VALUES (?, ?)').run(
-      adminUsername,
-      hash
+  if (adminUsername && adminPassword) {
+    const existingAdmin = await pool.query(
+      'SELECT id FROM admins WHERE username = $1',
+      [adminUsername]
     );
+    if (existingAdmin.rows.length === 0) {
+      const hash = bcrypt.hashSync(adminPassword, 10);
+      await pool.query(
+        'INSERT INTO admins (username, password_hash) VALUES ($1, $2) ON CONFLICT (username) DO NOTHING',
+        [adminUsername, hash]
+      );
+    }
+  } else {
+    const anyAdmin = await pool.query('SELECT COUNT(*)::int AS count FROM admins');
+    if (anyAdmin.rows[0].count === 0) {
+      console.warn(
+        '[Seed Warning] No admin user exists and ADMIN_PASSWORD is not set. Set ADMIN_USERNAME and ADMIN_PASSWORD to create an admin account.'
+      );
+    }
   }
 
-  const countRow = db.prepare('SELECT COUNT(*) as count FROM menu_items').get();
-  if (countRow.count === 0) {
-    const insertStmt = db.prepare(`
-      INSERT INTO menu_items (
-        category, name_en, name_hi, description_en, description_hi,
-        price_paise, price_confirmed, is_veg, is_available, is_popular,
-        image_emoji, sort_order
-      ) VALUES (
-        @category, @name_en, @name_hi, @description_en, @description_hi,
-        @price_paise, @price_confirmed, @is_veg, @is_available, @is_popular,
-        @image_emoji, @sort_order
-      )
-    `);
-
-    db.exec('BEGIN');
-    try {
+  const countRes = await pool.query('SELECT COUNT(*)::int AS count FROM menu_items');
+  if (countRes.rows[0].count === 0) {
+    await withTransaction(pool, async (client) => {
       for (const item of SEED_MENU_ITEMS) {
-        insertStmt.run(item);
+        await client.query(
+          `INSERT INTO menu_items (
+            category, name_en, name_hi, description_en, description_hi,
+            price_paise, price_confirmed, is_veg, is_available, is_popular,
+            image_emoji, sort_order
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+          [
+            item.category,
+            item.name_en,
+            item.name_hi,
+            item.description_en,
+            item.description_hi,
+            item.price_paise,
+            item.price_confirmed,
+            item.is_veg,
+            item.is_available,
+            item.is_popular,
+            item.image_emoji,
+            item.sort_order,
+          ]
+        );
       }
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
+    });
   }
 }
 
-// Allow running directly via `npm run seed`
 const isMain = process.argv[1] && process.argv[1].endsWith('seed.js');
 if (isMain) {
   const config = getConfig();
-  const db = initDatabase(config.dbPath);
-  seedDatabase(db);
-  console.log(`Database seeded at ${config.dbPath}`);
-  db.close();
+  if (!config.databaseUrl) {
+    console.error('Error: DATABASE_URL is not set in .env or environment.');
+    process.exit(1);
+  }
+  const pool = createPgPool({
+    databaseUrl: config.databaseUrl,
+    pgSslDisable: config.pgSslDisable,
+    nodeEnv: config.nodeEnv,
+  });
+  try {
+    await initDatabase(pool);
+    await seedDatabase(pool);
+    console.log(`PostgreSQL database seeded at ${maskDatabaseUrl(config.databaseUrl)}`);
+  } finally {
+    await pool.end();
+  }
 }

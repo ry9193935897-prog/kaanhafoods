@@ -3,13 +3,43 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import request from 'supertest';
 import { io as ioClient } from 'socket.io-client';
+import { PGlite } from '@electric-sql/pglite';
 import { createApp } from '../src/app.js';
 
+// ── PGlite pool adapter ───────────────────────────────────────────────────────
+// Wraps PGlite (in-memory PostgreSQL) with a pg.Pool-compatible interface.
+// PGlite runs in-process, so queries are always synchronous under the hood.
+
+function createPglitePool() {
+  const db = new PGlite();
+
+  async function query(text, params) {
+    const result = await db.query(text, params);
+    return result;
+  }
+
+  async function connect() {
+    // Return a client-like object using the same PGlite instance
+    return {
+      query,
+      release() {},
+    };
+  }
+
+  async function end() {
+    await db.close();
+  }
+
+  return { query, connect, end };
+}
+
+// ── Test constants ───────────────────────────────────────────────────────────
 const TEST_KEY_ID = 'rzp_test_kaanha123';
 const TEST_KEY_SECRET = 'rzp_test_secret_987654321';
 const TEST_WEBHOOK_SECRET = 'whsec_test_kaanha_456';
 const TEST_JWT_SECRET = 'test-jwt-secret-kaanhafoods';
 
+// ── Test suite ───────────────────────────────────────────────────────────────
 describe('Kaanhafoods Full-Stack Integration Tests', () => {
   let ctx;
   let baseUrl;
@@ -35,8 +65,10 @@ describe('Kaanhafoods Full-Stack Integration Tests', () => {
       },
     };
 
-    ctx = createApp({
-      dbPath: ':memory:',
+    const pool = createPglitePool();
+
+    ctx = await createApp({
+      pool,
       nodeEnv: 'test',
       jwtSecret: TEST_JWT_SECRET,
       adminUsername: 'admin',
@@ -58,7 +90,7 @@ describe('Kaanhafoods Full-Stack Integration Tests', () => {
 
   after(async () => {
     await new Promise((resolve) => ctx.server.close(resolve));
-    ctx.db.close();
+    await ctx.pool.end();
   });
 
   it('exposes public config without leaking secret keys', async () => {

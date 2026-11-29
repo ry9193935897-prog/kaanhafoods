@@ -2,8 +2,11 @@
   "name": "kaanhafoods",
   "version": "1.0.0",
   "private": true,
-  "description": "Kaanhafoods full-stack restaurant ordering platform with live tracking, Socket.IO admin dashboard, WhatsApp ordering, and Razorpay 50% advance payments.",
+  "description": "Kaanhafoods full-stack restaurant ordering platform with Neon PostgreSQL, Socket.IO live tracking, WhatsApp ordering, and Razorpay 50% advance payments.",
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "dev": "concurrently \"npm:dev:server\" \"npm:dev:client\"",
     "dev:server": "node --watch server/src/index.js",
@@ -11,9 +14,12 @@
     "build": "vite build --config client/vite.config.js",
     "start": "node server/src/index.js",
     "seed": "node server/src/db/seed.js",
+    "migrate:pg": "node server/src/db/migrate-sqlite-to-pg.js",
     "test": "node --test server/tests/*.test.js"
   },
   "dependencies": {
+    "@tailwindcss/vite": "^4.0.12",
+    "@vitejs/plugin-react": "^4.3.4",
     "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
@@ -22,21 +28,21 @@
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
+    "lucide-react": "^0.475.0",
+    "pg": "^8.13.3",
     "qrcode": "^1.5.4",
     "razorpay": "^2.9.6",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
     "socket.io": "^4.8.1",
+    "socket.io-client": "^4.8.1",
+    "tailwindcss": "^4.0.12",
+    "vite": "^6.2.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.0.12",
-    "@vitejs/plugin-react": "^4.3.4",
+    "@electric-sql/pglite": "^0.2.17",
     "concurrently": "^9.1.2",
-    "lucide-react": "^0.475.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "socket.io-client": "^4.8.1",
-    "supertest": "^7.0.0",
-    "tailwindcss": "^4.0.12",
-    "vite": "^6.2.0"
+    "supertest": "^7.0.0"
   }
 }

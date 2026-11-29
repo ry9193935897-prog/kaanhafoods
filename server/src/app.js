@@ -6,8 +6,8 @@ import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { Server as SocketIOServer } from 'socket.io';
-import { getConfig } from './config.js';
-import { initDatabase } from './db/index.js';
+import { getConfig, validateRuntimeConfig, maskDatabaseUrl } from './config.js';
+import { createPgPool, initDatabase } from './db/index.js';
 import { seedDatabase } from './db/seed.js';
 import { createRazorpayClient } from './utils/razorpay.js';
 import { verifySocketAdminToken } from './middleware/auth.js';
@@ -15,13 +15,32 @@ import { createPublicRoutes } from './routes/publicRoutes.js';
 import { createWebhookRoutes } from './routes/webhookRoutes.js';
 import { createAdminRoutes } from './routes/adminRoutes.js';
 
-export function createApp(overrides = {}) {
+/**
+ * Creates the Express + Socket.IO application.
+ *
+ * @param {object} overrides - Optional overrides for testing:
+ *   - pool: a pg-compatible pool (skips creating a real one and skips DATABASE_URL check)
+ *   - seed: set false to skip seeding (default: true)
+ *   - razorpayClient: mock Razorpay client
+ *   - Any config key to override (nodeEnv, jwtSecret, adminUsername, adminPassword, etc.)
+ *
+ * @returns {{ app, server, io, pool, config }}
+ */
+export async function createApp(overrides = {}) {
   const baseConfig = getConfig();
+  // Merge config-level overrides (nodeEnv, jwtSecret, etc.)
   const config = { ...baseConfig, ...overrides };
 
-  const db = overrides.db || initDatabase(config.dbPath);
+  // Validate config — skip DATABASE_URL check when pool is injected
+  validateRuntimeConfig(config, { hasInjectedPool: Boolean(overrides.pool) });
+
+  // Use injected pool (tests) or create a real pg pool
+  const pool = overrides.pool || createPgPool(config);
+
+  // Init schema + seed data
+  await initDatabase(pool);
   if (overrides.seed !== false) {
-    seedDatabase(db, {
+    await seedDatabase(pool, {
       adminUsername: config.adminUsername,
       adminPassword: config.adminPassword,
     });
@@ -38,7 +57,14 @@ export function createApp(overrides = {}) {
   const app = express();
   const server = http.createServer(app);
 
-  const allowedOrigins = [config.clientUrl, `http://localhost:${config.port}`].filter(Boolean);
+  // Build CORS allowed origins list
+  const allowedOrigins = [
+    config.clientUrl,
+    `http://localhost:${config.port}`,
+    config.renderExternalUrl,
+    ...config.corsOrigins,
+  ].filter(Boolean);
+
   const io = new SocketIOServer(server, {
     cors: {
       origin: config.nodeEnv === 'production' ? allowedOrigins : true,
@@ -46,6 +72,7 @@ export function createApp(overrides = {}) {
     },
   });
 
+  // ── Socket.IO event helpers ───────────────────────────────────────────────
   function emitOrderEvent(event, order) {
     io.to('admin:orders').emit(event, order);
     if (order?.order_code) {
@@ -57,6 +84,7 @@ export function createApp(overrides = {}) {
     io.emit('menu:updated', { at: new Date().toISOString() });
   }
 
+  // ── Socket.IO connection handler ──────────────────────────────────────────
   io.on('connection', (socket) => {
     const admin = verifySocketAdminToken(socket, config.jwtSecret);
     if (admin) {
@@ -91,7 +119,9 @@ export function createApp(overrides = {}) {
     });
   });
 
+  // ── Express middleware ────────────────────────────────────────────────────
   app.set('trust proxy', 1);
+
   app.use(
     helmet({
       contentSecurityPolicy: {
@@ -121,25 +151,16 @@ export function createApp(overrides = {}) {
     })
   );
 
-  // Webhook route MUST come before express.json() so raw buffer is preserved
-  app.use(
-    '/api/payments',
-    createWebhookRoutes({ db, config, emitOrderEvent })
-  );
+  // Webhook routes MUST come before express.json() to preserve raw request buffer
+  app.use('/api/payments', createWebhookRoutes({ pool, config, emitOrderEvent }));
 
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
 
-  app.use(
-    '/api',
-    createPublicRoutes({ db, config, razorpayClient, emitOrderEvent })
-  );
-  app.use(
-    '/api/admin',
-    createAdminRoutes({ db, config, emitOrderEvent, emitMenuUpdated })
-  );
+  app.use('/api', createPublicRoutes({ pool, config, razorpayClient, emitOrderEvent }));
+  app.use('/api/admin', createAdminRoutes({ pool, config, emitOrderEvent, emitMenuUpdated }));
 
-  // Serve built frontend in production or whenever client/dist exists
+  // Serve built frontend in production / when client/dist exists
   const clientDistDir = path.join(config.rootDir, 'client', 'dist');
   if (fs.existsSync(clientDistDir)) {
     app.use(express.static(clientDistDir));
@@ -151,6 +172,7 @@ export function createApp(overrides = {}) {
     });
   }
 
+  // Global error handler
   app.use((err, _req, res, _next) => {
     console.error('[Server Error]', err);
     res.status(err.statusCode || 500).json({
@@ -158,5 +180,5 @@ export function createApp(overrides = {}) {
     });
   });
 
-  return { app, server, io, db, config };
+  return { app, server, io, pool, config };
 }
